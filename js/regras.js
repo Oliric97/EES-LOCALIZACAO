@@ -84,7 +84,7 @@ export function lerArquivo(texto) {
     carteira = j.carteira.filter(e => e && codValido(e.cod) && e.nome).map(e => ({
       cod: e.cod, nome: limpar(e.nome), municipio: normalizarMunicipio(e.municipio),
       formalizacao: limpar(e.formalizacao), zona: limpar(e.zona), produto: limpar(e.produto),
-      setor: limpar(e.setor), ultima_visita: limpar(e.ultima_visita),
+      setor: limpar(e.setor), ultima_visita: limpar(e.ultima_visita), situacao: limpar(e.situacao),
     }));
   }
   const usuarios = j.tipo === 'base' && Array.isArray(j.usuarios)
@@ -131,16 +131,21 @@ function acharCabecalho(linhas, ehCod) {
   return { corpo: linhas.slice(i + 1), coluna: re => titulos.findIndex(t => re.test(t)) };
 }
 
-export function extrairCarteira(linhas) {
+// `situacao` vazia quer dizer ativo, ou seja, na aba da carteira.
+export const ehAtivo = e => !e.situacao;
+
+/** Com baseGeral, lê a aba 01_BASE_GERAL, que tem todos e não traz a data da visita. */
+export function extrairCarteira(linhas, baseGeral = false) {
   const cab = acharCabecalho(linhas, t => t === 'COD.' || t === 'COD');
   if (!cab) throw new Error('Não encontrei a coluna “COD.” na aba da carteira.');
   const c = {
     cod: cab.coluna(/^COD\.?$/), nome: cab.coluna(/^EMPREENDIMENTO/), municipio: cab.coluna(/^MUNICIPIO/),
-    formalizacao: cab.coluna(/^FORMALIZACAO/), zona: cab.coluna(/^R\/U$/), produto: cab.coluna(/^PRODUTOS?$/),
-    setor: cab.coluna(/^SETOR DE PRODUCAO/), visita: cab.coluna(/^DATA VIS(I)?TA TECNICA/),
+    formalizacao: cab.coluna(/^FORMALIZACAO/), zona: cab.coluna(/^(R\/U|RURAL\/URBANO)$/), produto: cab.coluna(/^PRODUTOS?$/),
+    setor: cab.coluna(/^(SETOR DE PRODUCAO|CADEIA PRODUTIVA)/), visita: cab.coluna(/^DATA VIS(I)?TA TECNICA/),
+    status: cab.coluna(/^STATUS/),
   };
   const faltam = Object.entries({ EMPREENDIMENTO: c.nome, MUNICÍPIO: c.municipio, FORMALIZAÇÃO: c.formalizacao, 'R/U': c.zona,
-    PRODUTOS: c.produto, 'SETOR DE PRODUÇÃO': c.setor, 'DATA VISTA TÉCNICA': c.visita }).filter(([, i]) => i < 0).map(([n]) => n);
+    PRODUTOS: c.produto, 'SETOR DE PRODUÇÃO': c.setor, ...(baseGeral ? { 'STATUS ATUAL': c.status } : { 'DATA VISTA TÉCNICA': c.visita }) }).filter(([, i]) => i < 0).map(([n]) => n);
   if (faltam.length) throw new Error(`Faltam colunas na planilha: ${faltam.join(', ')}.`);
 
   const vistos = new Set(), carteira = [], avisos = [];
@@ -150,16 +155,25 @@ export function extrairCarteira(linhas) {
     if (!codValido(cod) || !nome) { avisos.push(`Linha ignorada (sem COD. ou nome): ${cod || nome}`); continue; }
     if (vistos.has(cod)) { avisos.push(`COD. repetido, usei só a primeira linha: ${cod}`); continue; }
     vistos.add(cod);
-    const zona = normalizar(l[c.zona]), forma = capitalizar(limpar(l[c.formalizacao]));
+    const zona = normalizar(l[c.zona]);
+    // Há linha com o CNPJ digitado na coluna da formalização, e CNPJ não entra no app.
+    const forma = /\d/.test(limpar(l[c.formalizacao])) ? '' : capitalizar(limpar(l[c.formalizacao]));
     carteira.push({
       cod, nome, municipio: normalizarMunicipio(l[c.municipio]),
       formalizacao: forma === 'Mei' ? 'MEI' : forma,
       zona: zona === 'R' ? 'Rural' : zona === 'U' ? 'Urbano' : capitalizar(limpar(l[c.zona])),
       produto: capitalizar(limpar(l[c.produto])), setor: capitalizar(limpar(l[c.setor])), ultima_visita: dataIso(l[c.visita]),
+      situacao: !baseGeral ? '' : /^DESLIGAD/.test(normalizar(l[c.status])) ? 'Desligado' : 'Fora da carteira',
     });
   }
   if (!carteira.length) throw new Error('A aba da carteira está vazia.');
   return { carteira, avisos };
+}
+
+/** Os ativos vêm da aba da carteira; a base geral só acrescenta quem não está nela. */
+export function juntarCarteiras(ativos, base) {
+  const cods = new Set(ativos.map(e => e.cod));
+  return [...ativos, ...base.filter(e => !cods.has(e.cod))];
 }
 
 export function compararCarteiras(atual, nova) {
@@ -169,6 +183,25 @@ export function compararCarteiras(atual, nova) {
 }
 
 const coordenada = v => typeof v === 'number' ? v : /\d/.test(limpar(v)) ? Number(limpar(v).replace(',', '.')) : NaN;
+
+/**
+ * Latitude e longitude digitadas. Aceita vírgula ou ponto, e o par inteiro colado no
+ * primeiro campo, como o Google Maps copia. Devolve null quando os dois estão vazios.
+ */
+export function lerCoordenadas(lat, lon) {
+  const arrumar = t => limpar(t).replace(/[−–]/g, '-').replace(/°/g, '');
+  let a = arrumar(lat), b = arrumar(lon);
+  const par = a.match(/^\(?(-?\d+(?:[.,]\d+)?)\s*(?:[·;]|,\s|,(?=-)|\s)\s*(-?\d+(?:[.,]\d+)?)\)?$/);
+  if (par) [, a, b] = par;
+  if (!a && !b) return null;
+  if (!a || !b) throw new Error('Preencha a latitude e a longitude.');
+  const [latitude, longitude] = [a, b].map(t => /^-?\d+([.,]\d+)?$/.test(t) ? Number(t.replace(',', '.')) : NaN);
+  if (!(Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180)) throw new Error('Latitude ou longitude inválida. Exemplo: -9,41234 e -40,50321.');
+  return { latitude: +latitude.toFixed(6), longitude: +longitude.toFixed(6) };
+}
+
+// Retângulo folgado em volta da Bahia: pega sinal de menos esquecido e campos trocados.
+export const pertoDaBahia = p => p.latitude > -18.5 && p.latitude < -8 && p.longitude > -47 && p.longitude < -37;
 
 /** Endereços que a equipe já tem. Só preenche campo vazio: nunca troca o que foi cadastrado no app. */
 export function planejarEnderecos(linhas, carteira, registros) {
@@ -202,7 +235,7 @@ export function planejarEnderecos(linhas, carteira, registros) {
 }
 
 export function gerarCsv(carteira, registros) {
-  const colunas = ['COD.', 'EMPREENDIMENTO', 'MUNICÍPIO', 'ENDEREÇO', 'PONTO DE REFERÊNCIA', 'RESPONSÁVEL', 'TELEFONE',
+  const colunas = ['COD.', 'EMPREENDIMENTO', 'MUNICÍPIO', 'SITUAÇÃO', 'ENDEREÇO', 'PONTO DE REFERÊNCIA', 'RESPONSÁVEL', 'TELEFONE',
     'LATITUDE', 'LONGITUDE', 'PRECISÃO (M)', 'NOTAS DA VISITA', 'ATUALIZADO EM', 'ATUALIZADO POR'];
   const celula = v => {
     let t = typeof v === 'number' ? String(v).replace('.', ',') : String(v ?? '');
@@ -211,7 +244,7 @@ export function gerarCsv(carteira, registros) {
   };
   const linhas = carteira.map(e => {
     const r = registros.get(e.cod) || {};
-    return [e.cod, e.nome, e.municipio, r.endereco, r.ponto_referencia, r.responsavel_nome, r.responsavel_contato,
+    return [e.cod, e.nome, e.municipio, e.situacao || 'Ativo', r.endereco, r.ponto_referencia, r.responsavel_nome, r.responsavel_contato,
       r.latitude, r.longitude, r.precisao, r.nota, dataBr(r.atualizado_em), r.atualizado_por];
   });
   return '\uFEFF' + [colunas, ...linhas].map(l => l.map(celula).join(';')).join('\r\n');

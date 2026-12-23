@@ -19,6 +19,7 @@ let vistaMapa = null;  // onde o mapa estava, para voltar ao mesmo ponto depois 
 
 const souAdmin = () => eu?.perfil === 'admin';
 const recarregar = async () => { E = await BD.carregar(); eu = E.usuarios.find(u => u.usuario === E.ajustes.sessao) || null; };
+const visiveis = () => E.ajustes.so_ativos ? E.carteira.filter(R.ehAtivo) : E.carteira;
 const acharEes = cod => E.carteira.find(e => e.cod === cod);
 
 /* ---------- Peças de tela ---------- */
@@ -40,6 +41,7 @@ const campo = (rotulo, valor) => `<div class="campo"><span class="rotulo">${rotu
 const entrada = (rotulo, nome, attrs = '', valor = '') => `<label class="campo"><span class="rotulo">${rotulo}</span><input name="${nome}" value="${esc(valor)}" ${attrs}></label>`;
 const seletor = (rotulo, id, classe = '') => `<label class="btn ${classe}">${rotulo}<input type="file" id="${id}" class="oculto"></label>`;
 const situacao = r => R.temLocalizacao(r) ? '<span class="ok">Localização registrada</span>' : '<span class="falta">Sem localização</span>';
+const selo = e => R.ehAtivo(e) ? '' : `<span class="selo">${esc(e.situacao)}</span>`;
 const linkRota = (e, classe, dentro) => {
   const l = R.linkMapa(e, E.registros.get(e.cod), navigator.userAgent);
   return l ? `<a class="${classe}" href="${esc(l)}" ${l.startsWith('https') ? 'target="_blank" rel="noopener"' : ''} aria-label="Como chegar: ${esc(e.nome)}">${dentro}</a>` : '';
@@ -159,6 +161,7 @@ function telaLista() {
   tela.innerHTML = cabeca('Localização dos EES', `<p class="sub">CESOL Sertão São Francisco</p>${chip('Off-line: dados salvos no aparelho')}`) + `
     <div class="linha"><button class="btn-s cresce" data-ir="#/dados">Importar / exportar dados</button><button class="btn-s" data-acao="sair">Sair</button></div>
     <div class="linha"><button class="btn-s cresce" data-ir="#/roteiro">Roteiro da semana (${roteiroAtual().length})</button>${souAdmin() ? '<button class="btn-s cresce" data-ir="#/painel">Painel de preenchimento</button>' : ''}</div>
+    ${E.carteira.some(e => !R.ehAtivo(e)) ? `<label class="chave"><input type="checkbox" role="switch" id="so-ativos" ${E.ajustes.so_ativos ? 'checked' : ''}><span>Mostrar só os ativos (${E.carteira.filter(R.ehAtivo).length} de ${E.carteira.length})</span></label>` : ''}
     ${E.carteira.length ? `<div class="abas" role="group" aria-label="Município"></div>
     <div class="linha busca-mapa"><label class="busca cresce">${ICONE.busca}<input id="busca" type="search" enterkeyhint="search" aria-label="Buscar por nome ou produto" placeholder="Nome ou produto" value="${esc(lista.busca)}"></label><button class="btn-s" data-ir="#/mapa">${ICONE.pino} Mapa</button></div>
     <div class="pilha" id="cards"></div>` : `<div class="pilha"><p class="msg">A lista de empreendimentos ainda está vazia. ${souAdmin()
@@ -177,29 +180,29 @@ function telaLista() {
 addEventListener('scroll', () => { if ($('#cards')) lista.rolagem = scrollY; }, { passive: true });
 
 function desenharAbas() {
-  const municipios = R.listarMunicipios(E.carteira);
+  const municipios = R.listarMunicipios(visiveis());
   if (!municipios.some(m => m.nome === lista.municipio)) lista.municipio = '';
-  $('.abas').innerHTML = [{ nome: '', qtd: E.carteira.length }, ...municipios].map(m =>
+  $('.abas').innerHTML = [{ nome: '', qtd: visiveis().length }, ...municipios].map(m =>
     `<button class="aba" data-municipio="${esc(m.nome)}" aria-pressed="${m.nome === lista.municipio}">${esc(m.nome || 'Todos')} · ${m.qtd}</button>`).join('');
 }
 
 function desenharCards() {
-  const achados = R.filtrar(E.carteira, lista.municipio, lista.busca);
-  const fora = lista.municipio && lista.busca ? R.filtrar(E.carteira, '', lista.busca).length - achados.length : 0;
+  const achados = R.filtrar(visiveis(), lista.municipio, lista.busca);
+  const fora = lista.busca ? R.filtrar(E.carteira, '', lista.busca).length - achados.length : 0;
   $('#cards').innerHTML = achados.map(e => `<div class="card"><a class="card-corpo" href="#/ees/${encodeURIComponent(e.cod)}">
       <span class="nome">${esc(e.nome)}</span>
       <span class="sub">${esc([e.produto, e.zona, lista.municipio ? '' : e.municipio].filter(Boolean).join(' · '))}</span>
-      ${situacao(E.registros.get(e.cod))}</a>${linkRota(e, 'navegar', ICONE.ir)}</div>`).join('') +
+      ${selo(e)}${situacao(E.registros.get(e.cod))}</a>${linkRota(e, 'navegar', ICONE.ir)}</div>`).join('') +
     (achados.length ? '' : `<p class="msg">Nenhum empreendimento encontrado${lista.municipio ? ` em ${esc(lista.municipio)}` : ''}.</p>`) +
-    (fora ? `<button class="btn" data-municipio="">Ver ${plural(fora, 'resultado', 'resultados')} em outros municípios</button>` : '');
+    (fora ? `<button class="btn" data-acao="ver-todos">Ver ${plural(fora, 'resultado', 'resultados')} fora deste filtro</button>` : '');
 }
 
 /* ---------- Mapa ---------- */
 
 function telaMapa() {
   const { municipio } = lista;
-  const comGps = R.filtrar(E.carteira, municipio, '').filter(e => R.temGps(E.registros.get(e.cod)));
-  tela.innerHTML = topo(municipio || 'Todos os municípios') + cabeca('Mapa', `<p class="sub">${comGps.length
+  const comGps = R.filtrar(visiveis(), municipio, '').filter(e => R.temGps(E.registros.get(e.cod)));
+  tela.innerHTML = topo((municipio || 'Todos os municípios') + (E.ajustes.so_ativos ? ' · só ativos' : '')) + cabeca('Mapa', `<p class="sub">${comGps.length
     ? `${plural(comGps.length, 'empreendimento', 'empreendimentos')} com GPS. Toque em um pino.` : 'Nenhum empreendimento com GPS neste filtro ainda'}</p>`) + `<div class="pilha">
     <div id="mapa-aviso" class="campo" role="status" hidden><span class="valor">O mapa precisa de internet. Sem sinal, use a lista e o botão Como chegar.</span>
       <button class="btn-s" data-acao="tentar-mapa">Tentar de novo</button></div>
@@ -225,7 +228,7 @@ function telaMapa() {
 function telaDetalhe(e) {
   const r = E.registros.get(e.cod) || {};
   const rota = linkRota(e, 'btn p', `${ICONE.ir} Como chegar`);
-  tela.innerHTML = topo(e.municipio) + cabeca(e.nome, situacao(r)) + `<div class="pilha">
+  tela.innerHTML = topo(e.municipio) + cabeca(e.nome, selo(e) + situacao(r)) + `<div class="pilha">
     ${campo('Produto · tipo · formalização', [e.produto, e.zona, e.formalizacao].filter(Boolean).join(' · '))}
     ${campo('Endereço / comunidade', r.endereco)}
     ${campo('Ponto de referência', r.ponto_referencia)}
@@ -238,7 +241,7 @@ function telaDetalhe(e) {
     ${rota}
     <button class="btn" data-acao="roteiro" data-cod="${esc(e.cod)}">${E.roteiro.has(e.cod) ? 'Remover do roteiro da semana' : 'Adicionar ao roteiro da semana'}</button>
     <button class="btn" data-ir="#/ees/${encodeURIComponent(e.cod)}/gps">${ICONE.pino} Registrar localização agora</button>
-    <button class="btn" data-ir="#/ees/${encodeURIComponent(e.cod)}/editar">Editar endereço e responsável</button>
+    <button class="btn" data-ir="#/ees/${encodeURIComponent(e.cod)}/editar">${souAdmin() ? 'Editar endereço, GPS e responsável' : 'Editar endereço e responsável'}</button>
   </div>`;
 }
 
@@ -296,17 +299,33 @@ function telaEditar(e) {
   const r = E.registros.get(e.cod) || {};
   const guardado = E.ajustes.rascunho;
   const rascunho = guardado?.cod === e.cod && guardado.usuario === eu.usuario ? guardado.campos : null;
-  const v = rascunho || r;
+  const v = rascunho || { ...r, ...gpsEscrito(r) };
   tela.innerHTML = topo(e.nome) + cabeca('Editar informações', '<p class="sub">Endereço, responsável e notas do empreendimento.</p>') + `<form id="f-editar" class="pilha" data-cod="${esc(e.cod)}">
     ${rascunho ? '<p class="msg">Recuperamos o que você estava digitando. Confira e toque em Salvar.</p>' : ''}
     ${entrada('Endereço / comunidade', 'endereco', 'maxlength="300" autocomplete="off" placeholder="Rua, nº · Comunidade"', v.endereco)}
     ${entrada('Ponto de referência', 'ponto_referencia', 'maxlength="300" autocomplete="off" placeholder="Ex.: perto da escola"', v.ponto_referencia)}
+    ${souAdmin() ? `<div class="dupla">${entrada('Latitude', 'lat', 'maxlength="60" autocomplete="off" placeholder="-9,41234"', v.lat)}${entrada('Longitude', 'lon', 'maxlength="60" autocomplete="off" placeholder="-40,50321"', v.lon)}</div>
+    <p class="msg">No Google Maps, segure o dedo no local, copie os números e cole no campo Latitude.</p>` : ''}
     ${entrada('Nome do responsável', 'responsavel_nome', 'maxlength="120" autocomplete="off" autocapitalize="words" placeholder="Nome e sobrenome"', v.responsavel_nome)}
     ${entrada('Telefone / WhatsApp', 'responsavel_contato', 'type="tel" maxlength="60" autocomplete="off" placeholder="(74) 9xxxx-xxxx"', v.responsavel_contato)}
     <label class="campo"><span class="rotulo">Notas da visita</span><textarea name="nota" rows="4" maxlength="2000" placeholder="Como chegar, melhor horário, cuidados…">${esc(v.nota)}</textarea></label>
     <p class="msg">Esses dados ficam salvos no aparelho, mesmo sem internet.</p>
     <button class="btn p">Salvar</button>
     <button type="button" class="btn t" data-acao="cancelar-edicao">Cancelar</button></form>`;
+}
+
+const escreverGrau = n => String(n).replace('.', ',');
+const gpsEscrito = r => R.temGps(r) ? { lat: escreverGrau(r.latitude), lon: escreverGrau(r.longitude) } : { lat: '', lon: '' };
+
+/** GPS digitado pelo admin. Devolve os campos a gravar, ou null se a pessoa quis voltar e corrigir. */
+async function gpsDigitado(atual, lat, lon) {
+  const antes = gpsEscrito(atual);
+  if (lat === antes.lat && lon === antes.lon) return {};
+  const p = R.lerCoordenadas(lat, lon);
+  const pergunta = !p ? { titulo: 'Apagar o GPS deste empreendimento?', html: '<p>A latitude e a longitude ficaram vazias.</p>', sim: 'Apagar GPS' }
+    : !R.pertoDaBahia(p) ? { titulo: 'Este ponto fica fora da Bahia', html: '<p>Confira se os dois números têm o sinal de menos e se não estão trocados.</p>', sim: 'Salvar assim mesmo', nao: 'Corrigir' } : null;
+  if (pergunta && await perguntar(pergunta) !== 'sim') return null;
+  return { ...(p || { latitude: null, longitude: null }), precisao: null }; // digitado não tem precisão medida
 }
 
 const camposEdicao = form => {
@@ -338,13 +357,14 @@ function telaRoteiro() {
 /* ---------- Painel ---------- */
 
 function telaPainel() {
+  const ativos = E.carteira.filter(R.ehAtivo);
   const barra = (rotulo, n, total, pct) => `<span class="rotulo">${rotulo}: ${n} de ${total} (${pct}%)</span><div class="barra"><div style="width:${pct}%"></div></div>`;
   const bloco = (titulo, itens) => {
     const p = R.preenchimento(itens, E.registros);
     return `<div class="campo"><span class="nome">${esc(titulo)}</span>${barra('Localização', p.local, p.total, p.localPct)}${barra('Responsável', p.resp, p.total, p.respPct)}</div>`;
   };
-  tela.innerHTML = topo() + cabeca('Painel de preenchimento', `${seloPerfil()}<p class="sub">O que já foi cadastrado neste aparelho.</p>`) +
-    `<div class="pilha">${bloco('Carteira toda', E.carteira)}${R.listarMunicipios(E.carteira).map(m => bloco(m.nome, E.carteira.filter(e => e.municipio === m.nome))).join('')}</div>`;
+  tela.innerHTML = topo() + cabeca('Painel de preenchimento', `${seloPerfil()}<p class="sub">Só os ativos, conforme o que já foi cadastrado neste aparelho.</p>`) +
+    `<div class="pilha">${bloco('Carteira toda', ativos)}${R.listarMunicipios(ativos).map(m => bloco(m.nome, ativos.filter(e => e.municipio === m.nome))).join('')}</div>`;
 }
 
 /* ---------- Importar / exportar ---------- */
@@ -449,12 +469,21 @@ async function lerPlanilhaCarteira(arquivo) {
   const p = await abrirPlanilha(arquivo);
   const aba = p.abas.find(n => n === '03_CARTEIRA_T8') || p.abas.find(n => /^03_CARTEIRA/i.test(n.trim()));
   if (!aba) throw new Error('Não encontrei a aba 03_CARTEIRA nesta planilha. Use o arquivo do raio-x.');
-  const { carteira, avisos } = R.extrairCarteira(await p.ler(aba));
-  const c = R.compararCarteiras(E.carteira, carteira);
+  const { carteira: ativos, avisos } = R.extrairCarteira(await p.ler(aba));
+  const abaBase = p.abas.find(n => /^01_BASE_GERAL/i.test(n.trim()));
+  let base = [];
+  try {
+    if (!abaBase) throw new Error('Não encontrei a aba 01_BASE_GERAL.');
+    const lida = R.extrairCarteira(await p.ler(abaBase), true);
+    base = lida.carteira;
+    avisos.push(...lida.avisos);
+  } catch (e) { avisos.push(`${e.message} Só os ativos vão aparecer no app.`); }
+  const carteira = R.juntarCarteiras(ativos, base);
+  const c = R.compararCarteiras(E.carteira.filter(R.ehAtivo), ativos);
   planoCarteira = carteira;
   const nomes = (titulo, l) => l.length ? `<details><summary>${titulo} (${l.length})</summary><ul>${l.map(e => `<li>${esc(e.nome)} · ${esc(e.municipio)}</li>`).join('')}</ul></details>` : '';
   $('#resumo').innerHTML = `<div class="campo"><span class="rotulo">Resumo da planilha</span>
-    <span class="valor">${plural(carteira.length, 'empreendimento', 'empreendimentos')}: ${plural(c.novos.length, 'novo', 'novos')}, ${plural(c.sairam.length, 'saiu', 'saíram')}, ${plural(c.mantidos, 'mantido', 'mantidos')}. Endereços e responsáveis preservados.</span>
+    <span class="valor">${plural(ativos.length, 'ativo', 'ativos')} e ${carteira.length - ativos.length} fora da carteira, para consulta. Entre os ativos: ${plural(c.novos.length, 'novo', 'novos')}, ${plural(c.sairam.length, 'saiu', 'saíram')}, ${plural(c.mantidos, 'mantido', 'mantidos')}. Endereços e responsáveis preservados.</span>
     ${E.carteira.length ? nomes('Ver novos', c.novos) : ''}${nomes('Ver os que saíram', c.sairam)}
     ${avisos.length ? `<details open><summary class="falta">Confira na planilha (${avisos.length})</summary><ul>${avisos.map(a => `<li>${esc(a)}</li>`).join('')}</ul></details>` : ''}</div>
     <button class="btn p" data-acao="aplicar-carteira">Aplicar atualização</button>`;
@@ -549,8 +578,18 @@ const ACOES = {
     desenhar();
   },
   'tentar-mapa': desenhar,
+  'ver-todos': async () => { lista.municipio = ''; await filtrarAtivos(false); },
   'atualizar-app': async () => { (await navigator.serviceWorker.getRegistration())?.waiting?.postMessage('ativar'); },
 };
+
+async function filtrarAtivos(sim) {
+  await BD.salvarAjuste('so_ativos', sim);
+  E.ajustes.so_ativos = sim;
+  vistaMapa = null;
+  if ($('#so-ativos')) $('#so-ativos').checked = sim; // não existe em carteira só de ativos
+  desenharAbas();
+  desenharCards();
+}
 
 async function redesenharRoteiro() { const y = scrollY; await recarregar(); desenhar(); scrollTo(0, y); }
 
@@ -585,7 +624,12 @@ const FORMS = {
     avisar(`${u.nome} cadastrado. Usuário: ${u.usuario}`);
   },
   'f-editar': async f => {
-    const { cod } = f.dataset, campos = camposEdicao(f);
+    const { cod } = f.dataset, { lat, lon, ...campos } = camposEdicao(f);
+    if (souAdmin()) {
+      const gps = await gpsDigitado(E.registros.get(cod), lat, lon);
+      if (!gps) return;
+      Object.assign(campos, gps);
+    }
     if (!R.mesmoConteudo(E.registros.get(cod), { ...E.registros.get(cod), ...campos })) {
       await BD.salvarEdicoes([{ cod, campos }], eu);
       avisar('Salvo no aparelho.');
@@ -618,6 +662,7 @@ const ARQUIVOS = {
 };
 
 document.addEventListener('change', async ev => {
+  if (ev.target.id === 'so-ativos') return filtrarAtivos(ev.target.checked).catch(falhou);
   const arquivo = ev.target.files?.[0];
   if (!arquivo || !ARQUIVOS[ev.target.id]) return;
   try { await ARQUIVOS[ev.target.id](arquivo); } catch (e) { falhou(e); }
