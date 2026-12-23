@@ -1,5 +1,5 @@
 // Guarda o app inteiro no aparelho. Ao publicar qualquer mudança, aumente o número da versão.
-const VERSAO = 'ees-v4';
+const VERSAO = 'ees-v5';
 const ARQUIVOS = ['./', 'index.html', 'app.css', 'manifest.webmanifest', 'js/app.js', 'js/regras.js', 'js/dados.js', 'js/planilha.js', 'js/mapa.js',
   'img/cesol.png', 'img/adesba.png', 'img/icone-192.png', 'img/icone-512.png'];
 

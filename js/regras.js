@@ -41,7 +41,7 @@ export function linkMapa(ees, registro, agente = '') {
   const gps = temGps(registro) ? `${registro.latitude},${registro.longitude}` : '';
   const destino = encodeURIComponent(gps || `${registro.endereco}, ${cidade}, BA`);
   if (/Android/i.test(agente)) return `geo:${gps || '0,0'}?q=${destino}`;
-  if (/iPhone|iPad|iPod/i.test(agente)) return `https://maps.apple.com/?daddr=${destino}`;
+  // No iPhone, este endereço abre o app do Google Maps, ou o site se ele não estiver instalado.
   return `https://www.google.com/maps/dir/?api=1&destination=${destino}`;
 }
 
