@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "Localização dos EES · CESOL SSF",
+  "short_name": "EES CESOL",
+  "description": "Localização dos empreendimentos da carteira do CESOL Sertão São Francisco.",
+  "lang": "pt-BR",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FFF8EE",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "img/icone-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "img/icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "img/icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

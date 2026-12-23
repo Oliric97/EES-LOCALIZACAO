@@ -1,0 +1,243 @@
+// Regras do app: funções puras, sem tela e sem banco de dados.
+
+export const CAMPOS_TEXTO = ['endereco', 'ponto_referencia', 'responsavel_nome', 'responsavel_contato', 'nota'];
+const CAMPOS_GPS = ['latitude', 'longitude', 'precisao'];
+const LIMITE_TEXTO = 2000;
+
+// Na ordem do briefing; serve de desempate quando dois municípios têm a mesma quantidade.
+const MUNICIPIOS = ['Juazeiro', 'Remanso', 'Canudos', 'Curaçá', 'Sobradinho', 'Casa Nova', 'Sento Sé', 'Uauá',
+  'Pilão Arcado', 'Pilar (Jaguarari)', 'Campo Alegre de Lourdes'];
+
+export const limpar = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+export const normalizar = s => limpar(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+
+const MUNICIPIO_POR_CHAVE = new Map(MUNICIPIOS.map(m => [normalizar(m), m]));
+
+export function normalizarMunicipio(texto) {
+  const chave = normalizar(texto);
+  if (!chave) return 'Sem município';
+  if (chave.startsWith('PILAR')) return 'Pilar (Jaguarari)';
+  return MUNICIPIO_POR_CHAVE.get(chave) ||
+    limpar(texto).toLowerCase().replace(/(^|\s)(?!(?:de|da|do|das|dos)\s)(\p{L})/gu, (_, e, l) => e + l.toUpperCase());
+}
+
+export function listarMunicipios(carteira) {
+  const total = new Map();
+  for (const e of carteira) total.set(e.municipio, (total.get(e.municipio) || 0) + 1);
+  const ordem = m => { const i = MUNICIPIOS.indexOf(m); return i < 0 ? 99 : i; };
+  return [...total].map(([nome, qtd]) => ({ nome, qtd }))
+    .sort((a, b) => b.qtd - a.qtd || ordem(a.nome) - ordem(b.nome) || a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+
+/* ---------- Registros ---------- */
+
+export const temGps = r => Number.isFinite(r?.latitude) && Number.isFinite(r?.longitude);
+export const temLocalizacao = r => temGps(r) || !!r?.endereco;
+export const temResponsavel = r => !!r?.responsavel_nome;
+
+export function linkMapa(ees, registro, agente = '') {
+  if (!temLocalizacao(registro)) return '';
+  const cidade = ees.municipio === 'Pilar (Jaguarari)' ? 'Pilar, Jaguarari' : ees.municipio;
+  const gps = temGps(registro) ? `${registro.latitude},${registro.longitude}` : '';
+  const destino = encodeURIComponent(gps || `${registro.endereco}, ${cidade}, BA`);
+  if (/Android/i.test(agente)) return `geo:${gps || '0,0'}?q=${destino}`;
+  if (/iPhone|iPad|iPod/i.test(agente)) return `https://maps.apple.com/?daddr=${destino}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${destino}`;
+}
+
+// O carimbo sempre avança, mesmo que o relógio do aparelho esteja atrasado.
+export const novoTs = (...anteriores) => Math.max(Date.now(), ...anteriores.map(t => (t || 0) + 1));
+
+export function mesmoConteudo(a, b) {
+  return CAMPOS_TEXTO.every(c => (a?.[c] || '') === (b?.[c] || '')) &&
+    CAMPOS_GPS.every(c => (a?.[c] ?? null) === (b?.[c] ?? null));
+}
+
+const codValido = c => typeof c === 'string' && /^[\p{L}\d][\p{L}\d_.-]{0,39}$/u.test(c);
+const numero = (v, min, max) => typeof v === 'number' && v >= min && v <= max ? v : null;
+
+function sanearRegistro(cod, r) {
+  if (!codValido(cod) || !r || typeof r !== 'object' || !Number.isFinite(r.ts) || r.ts <= 0) return null;
+  const s = { cod };
+  for (const c of [...CAMPOS_TEXTO, 'atualizado_por', 'atualizado_em']) {
+    s[c] = typeof r[c] === 'string' ? r[c].slice(0, LIMITE_TEXTO) : '';
+  }
+  s.latitude = numero(r.latitude, -90, 90);
+  s.longitude = numero(r.longitude, -180, 180);
+  if (s.latitude === null || s.longitude === null) s.latitude = s.longitude = null;
+  s.precisao = s.latitude === null ? null : numero(r.precisao, 0, 1e7);
+  s.ts = r.ts;
+  return s;
+}
+
+/* ---------- Arquivos de troca ---------- */
+
+export function lerArquivo(texto) {
+  let j;
+  try { j = JSON.parse(texto.replace(/^\uFEFF/, '')); } catch { throw new Error('Este arquivo não é do app.'); }
+  if (!j || !['base', 'alteracoes'].includes(j.tipo) || !j.dados || typeof j.dados !== 'object') {
+    throw new Error('Este arquivo não é do app.');
+  }
+  const registros = Object.entries(j.dados).map(([c, r]) => sanearRegistro(c, r)).filter(Boolean);
+  let carteira = null;
+  if (j.tipo === 'base' && Array.isArray(j.carteira)) {
+    carteira = j.carteira.filter(e => e && codValido(e.cod) && e.nome).map(e => ({
+      cod: e.cod, nome: limpar(e.nome), municipio: normalizarMunicipio(e.municipio),
+      formalizacao: limpar(e.formalizacao), zona: limpar(e.zona), produto: limpar(e.produto),
+      setor: limpar(e.setor), ultima_visita: limpar(e.ultima_visita),
+    }));
+  }
+  const usuarios = j.tipo === 'base' && Array.isArray(j.usuarios)
+    ? j.usuarios.filter(u => u && u.perfil === 'tecnico' && ['usuario', 'nome', 'sal', 'hash'].every(c => typeof u[c] === 'string' && u[c]))
+      .map(({ usuario, nome, sal, hash }) => ({ usuario, nome, perfil: 'tecnico', sal, hash }))
+    : [];
+  return { tipo: j.tipo, de: limpar(j.de), em: limpar(j.em), registros, carteira, carteira_em: Number(j.carteira_em) || 0, usuarios };
+}
+
+/**
+ * Por COD., vale o registro com `ts` mais recente. Quando isso apagaria uma edição
+ * ainda não enviada, o registro vai para `conflitos` e a pessoa decide.
+ */
+export function planejarMesclagem(locais, pendentes, recebidos) {
+  const p = { aplicar: [], conflitos: [], confirmados: [], antigos: 0 };
+  for (const r of recebidos) {
+    const local = locais.get(r.cod);
+    if (!local || r.ts > local.ts) {
+      const naoEnviada = local && pendentes.has(r.cod) && !pendentes.get(r.cod).enviado_em;
+      if (naoEnviada && !mesmoConteudo(local, r)) p.conflitos.push({ local, recebido: r });
+      else p.aplicar.push(r);
+    } else if (r.ts === local.ts) p.confirmados.push(r.cod);
+    else p.antigos++;
+  }
+  return p;
+}
+
+/* ---------- Planilhas ---------- */
+
+const capitalizar = s => s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : '';
+
+function dataIso(v) {
+  if (typeof v === 'number' && v > 1) return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
+  const t = limpar(v);
+  const br = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (br) return `${br[3]}-${br[2].padStart(2, '0')}-${br[1].padStart(2, '0')}`;
+  return /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0, 10) : '';
+}
+
+function acharCabecalho(linhas, ehCod) {
+  const i = linhas.findIndex(l => l.some(c => ehCod(normalizar(c))));
+  if (i < 0) return null;
+  const titulos = Array.from(linhas[i], normalizar);
+  return { corpo: linhas.slice(i + 1), coluna: re => titulos.findIndex(t => re.test(t)) };
+}
+
+export function extrairCarteira(linhas) {
+  const cab = acharCabecalho(linhas, t => t === 'COD.' || t === 'COD');
+  if (!cab) throw new Error('Não encontrei a coluna “COD.” na aba da carteira.');
+  const c = {
+    cod: cab.coluna(/^COD\.?$/), nome: cab.coluna(/^EMPREENDIMENTO/), municipio: cab.coluna(/^MUNICIPIO/),
+    formalizacao: cab.coluna(/^FORMALIZACAO/), zona: cab.coluna(/^R\/U$/), produto: cab.coluna(/^PRODUTOS?$/),
+    setor: cab.coluna(/^SETOR DE PRODUCAO/), visita: cab.coluna(/^DATA VIS(I)?TA TECNICA/),
+  };
+  const faltam = Object.entries({ EMPREENDIMENTO: c.nome, MUNICÍPIO: c.municipio, FORMALIZAÇÃO: c.formalizacao, 'R/U': c.zona,
+    PRODUTOS: c.produto, 'SETOR DE PRODUÇÃO': c.setor, 'DATA VISTA TÉCNICA': c.visita }).filter(([, i]) => i < 0).map(([n]) => n);
+  if (faltam.length) throw new Error(`Faltam colunas na planilha: ${faltam.join(', ')}.`);
+
+  const vistos = new Set(), carteira = [], avisos = [];
+  for (const l of cab.corpo) {
+    const cod = limpar(l[c.cod]).toUpperCase(), nome = limpar(l[c.nome]);
+    if (!cod && !nome) continue;
+    if (!codValido(cod) || !nome) { avisos.push(`Linha ignorada (sem COD. ou nome): ${cod || nome}`); continue; }
+    if (vistos.has(cod)) { avisos.push(`COD. repetido, usei só a primeira linha: ${cod}`); continue; }
+    vistos.add(cod);
+    const zona = normalizar(l[c.zona]), forma = capitalizar(limpar(l[c.formalizacao]));
+    carteira.push({
+      cod, nome, municipio: normalizarMunicipio(l[c.municipio]),
+      formalizacao: forma === 'Mei' ? 'MEI' : forma,
+      zona: zona === 'R' ? 'Rural' : zona === 'U' ? 'Urbano' : capitalizar(limpar(l[c.zona])),
+      produto: capitalizar(limpar(l[c.produto])), setor: capitalizar(limpar(l[c.setor])), ultima_visita: dataIso(l[c.visita]),
+    });
+  }
+  if (!carteira.length) throw new Error('A aba da carteira está vazia.');
+  return { carteira, avisos };
+}
+
+export function compararCarteiras(atual, nova) {
+  const antes = new Set(atual.map(e => e.cod)), depois = new Set(nova.map(e => e.cod));
+  const novos = nova.filter(e => !antes.has(e.cod));
+  return { novos, sairam: atual.filter(e => !depois.has(e.cod)), mantidos: nova.length - novos.length };
+}
+
+const coordenada = v => typeof v === 'number' ? v : /\d/.test(limpar(v)) ? Number(limpar(v).replace(',', '.')) : NaN;
+
+/** Endereços que a equipe já tem. Só preenche campo vazio: nunca troca o que foi cadastrado no app. */
+export function planejarEnderecos(linhas, carteira, registros) {
+  const cab = acharCabecalho(linhas, t => /^COD(\.|IGO)?$/.test(t));
+  if (!cab) return null;
+  const c = {
+    cod: cab.coluna(/^COD(\.|IGO)?$/), endereco: cab.coluna(/^(ENDERECO|COMUNIDADE|LOCALIDADE)/), ponto_referencia: cab.coluna(/REFERENCIA/),
+    responsavel_nome: cab.coluna(/^(NOME DO )?RESPONSAVEL/), responsavel_contato: cab.coluna(/^(TELEFONE|CONTATO|WHATSAPP|CELULAR)/),
+    latitude: cab.coluna(/^LAT/), longitude: cab.coluna(/^LONG?/),
+  };
+  if (c.endereco < 0 && c.latitude < 0) return null;
+  const conhecidos = new Set(carteira.map(e => e.cod)), vistos = new Set();
+  const r = { mudancas: [], semNovidade: 0, desconhecidos: [] };
+  for (const l of cab.corpo) {
+    const cod = limpar(l[c.cod]).toUpperCase();
+    if (!cod || vistos.has(cod)) continue;
+    vistos.add(cod);
+    if (!conhecidos.has(cod)) { r.desconhecidos.push(cod); continue; }
+    const atual = registros.get(cod), campos = {};
+    for (const k of ['endereco', 'ponto_referencia', 'responsavel_nome', 'responsavel_contato']) {
+      const v = c[k] < 0 ? '' : limpar(l[c[k]]).slice(0, LIMITE_TEXTO);
+      if (v && !atual?.[k]) campos[k] = v;
+    }
+    if (c.latitude >= 0 && c.longitude >= 0 && !temGps(atual)) {
+      const lat = coordenada(l[c.latitude]), lon = coordenada(l[c.longitude]);
+      if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) Object.assign(campos, { latitude: lat, longitude: lon, precisao: null });
+    }
+    if (Object.keys(campos).length) r.mudancas.push({ cod, campos }); else r.semNovidade++;
+  }
+  return r;
+}
+
+export function gerarCsv(carteira, registros) {
+  const colunas = ['COD.', 'EMPREENDIMENTO', 'MUNICÍPIO', 'ENDEREÇO', 'PONTO DE REFERÊNCIA', 'RESPONSÁVEL', 'TELEFONE',
+    'LATITUDE', 'LONGITUDE', 'PRECISÃO (M)', 'NOTAS DA VISITA', 'ATUALIZADO EM', 'ATUALIZADO POR'];
+  const celula = v => {
+    let t = typeof v === 'number' ? String(v).replace('.', ',') : String(v ?? '');
+    if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(t)) t = `'${t}`; // evita que o Excel execute como fórmula
+    return `"${t.replace(/"/g, '""')}"`;
+  };
+  const linhas = carteira.map(e => {
+    const r = registros.get(e.cod) || {};
+    return [e.cod, e.nome, e.municipio, r.endereco, r.ponto_referencia, r.responsavel_nome, r.responsavel_contato,
+      r.latitude, r.longitude, r.precisao, r.nota, dataBr(r.atualizado_em), r.atualizado_por];
+  });
+  return '\uFEFF' + [colunas, ...linhas].map(l => l.map(celula).join(';')).join('\r\n');
+}
+
+/* ---------- Consulta ---------- */
+
+export function filtrar(carteira, municipio, busca) {
+  const termos = normalizar(busca).split(' ').filter(Boolean);
+  return carteira.filter(e => {
+    if (municipio && e.municipio !== municipio) return false;
+    const alvo = normalizar(`${e.nome} ${e.produto}`);
+    return termos.every(t => alvo.includes(t));
+  });
+}
+
+export function preenchimento(carteira, registros) {
+  const conta = f => carteira.filter(e => f(registros.get(e.cod))).length;
+  const pct = n => carteira.length ? Math.round(n * 100 / carteira.length) : 0;
+  const local = conta(temLocalizacao), resp = conta(temResponsavel);
+  return { total: carteira.length, local, localPct: pct(local), resp, respPct: pct(resp) };
+}
+
+export function dataBr(iso) {
+  if (!iso) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso.split('-').reverse().join('/');
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleDateString('pt-BR');
+}

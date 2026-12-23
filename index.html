@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Só o mapa usa outros sites (Leaflet e OpenStreetMap). Os dados cadastrados não são enviados a ninguém. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com/leaflet@1.9.4/; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline' https://unpkg.com/leaflet@1.9.4/; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Localização dos EES · CESOL SSF</title>
+<meta name="description" content="Localização dos empreendimentos da carteira do CESOL Sertão São Francisco.">
+<meta name="theme-color" content="#ffffff">
+<meta name="format-detection" content="telephone=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="EES CESOL">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="img/icone-192.png">
+<link rel="apple-touch-icon" href="img/icone-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="marca">
+  <img src="img/cesol.png" alt="CESOL Sertão São Francisco" class="cesol">
+  <img src="img/adesba.png" alt="ADESBA" class="adesba">
+</header>
+<div id="nova-versao" class="nova-versao" hidden><span>Há uma versão nova do app.</span><button class="btn-s" data-acao="atualizar-app">Atualizar</button></div>
+<main id="tela"><noscript>Ative o JavaScript para usar o app.</noscript></main>
+<div id="aviso" class="aviso" role="status"></div>
+<dialog id="pergunta"></dialog>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
