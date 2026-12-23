@@ -357,14 +357,14 @@ function telaRoteiro() {
 /* ---------- Painel ---------- */
 
 function telaPainel() {
-  const ativos = E.carteira.filter(R.ehAtivo);
+  const itens = visiveis();
   const barra = (rotulo, n, total, pct) => `<span class="rotulo">${rotulo}: ${n} de ${total} (${pct}%)</span><div class="barra"><div style="width:${pct}%"></div></div>`;
   const bloco = (titulo, itens) => {
     const p = R.preenchimento(itens, E.registros);
     return `<div class="campo"><span class="nome">${esc(titulo)}</span>${barra('Localização', p.local, p.total, p.localPct)}${barra('Responsável', p.resp, p.total, p.respPct)}</div>`;
   };
-  tela.innerHTML = topo() + cabeca('Painel de preenchimento', `${seloPerfil()}<p class="sub">Só os ativos, conforme o que já foi cadastrado neste aparelho.</p>`) +
-    `<div class="pilha">${bloco('Carteira toda', ativos)}${R.listarMunicipios(ativos).map(m => bloco(m.nome, ativos.filter(e => e.municipio === m.nome))).join('')}</div>`;
+  tela.innerHTML = topo() + cabeca('Painel de preenchimento', `${seloPerfil()}<p class="sub">${E.ajustes.so_ativos ? 'Só os ativos' : 'Todos os empreendimentos'}, conforme o que já foi cadastrado neste aparelho.</p>`) +
+    `<div class="pilha">${bloco('Total', itens)}${R.listarMunicipios(itens).map(m => bloco(m.nome, itens.filter(e => e.municipio === m.nome))).join('')}</div>`;
 }
 
 /* ---------- Importar / exportar ---------- */
@@ -382,7 +382,7 @@ const dadosAdmin = () => `
   ${seletor('Importar alterações dos técnicos', 'arq-alteracoes')}
   <p class="msg">Receba o arquivo que o técnico enviou e junte ao seu.</p>
   ${seletor('Atualizar carteira (planilha do raio-x)', 'arq-carteira')}
-  <p class="msg">Atualiza a lista de empreendimentos mantendo endereços e responsáveis já cadastrados.</p>
+  <p class="msg">Lê a aba 00_CADASTRO e atualiza a lista, mantendo endereços e responsáveis já cadastrados.</p>
   <div id="resumo" class="pilha dentro" role="status"></div>
   <h2 class="separa">Outras opções</h2>
   <button class="btn-s" data-ir="#/usuarios">Usuários da equipe</button>
@@ -461,30 +461,25 @@ async function importarTroca(arquivo, esperado) {
       <li>${plural(plano.aplicar.length, 'empreendimento atualizado', 'empreendimentos atualizados')}</li>
       ${plano.antigos ? `<li>${plural(plano.antigos, 'registro do arquivo era mais antigo', 'registros do arquivo eram mais antigos')} e não ${plano.antigos === 1 ? 'entrou' : 'entraram'}</li>` : ''}
       ${manter.length ? `<li>${plural(manter.length, 'edição sua mantida', 'edições suas mantidas')}</li>` : ''}
-      ${novaCarteira ? `<li>Carteira com ${E.carteira.length} empreendimentos</li>` : ''}</ul>${primeiroUso ? '<p>Agora entre com o usuário e a senha que a coordenação passou.</p>' : ''}`,
+      ${novaCarteira ? `<li>Lista com ${E.carteira.length} empreendimentos</li>` : ''}</ul>${primeiroUso ? '<p>Agora entre com o usuário e a senha que a coordenação passou.</p>' : ''}`,
   });
 }
 
 async function lerPlanilhaCarteira(arquivo) {
   const p = await abrirPlanilha(arquivo);
-  const aba = p.abas.find(n => n === '03_CARTEIRA_T8') || p.abas.find(n => /^03_CARTEIRA/i.test(n.trim()));
-  if (!aba) throw new Error('Não encontrei a aba 03_CARTEIRA nesta planilha. Use o arquivo do raio-x.');
-  const { carteira: ativos, avisos } = R.extrairCarteira(await p.ler(aba));
-  const abaBase = p.abas.find(n => /^01_BASE_GERAL/i.test(n.trim()));
-  let base = [];
-  try {
-    if (!abaBase) throw new Error('Não encontrei a aba 01_BASE_GERAL.');
-    const lida = R.extrairCarteira(await p.ler(abaBase), true);
-    base = lida.carteira;
-    avisos.push(...lida.avisos);
-  } catch (e) { avisos.push(`${e.message} Só os ativos vão aparecer no app.`); }
-  const carteira = R.juntarCarteiras(ativos, base);
-  const c = R.compararCarteiras(E.carteira.filter(R.ehAtivo), ativos);
+  const achar = re => p.abas.find(n => re.test(n.trim()));
+  const aba = achar(/^00_CADASTRO/i), abaTrimestre = achar(/^03_CARTEIRA/i);
+  if (!aba) throw new Error('Não encontrei a aba 00_CADASTRO nesta planilha.');
+  const { carteira: lida, avisos } = R.extrairCadastro(await p.ler(aba));
+  const visitas = abaTrimestre ? R.extrairVisitas(await p.ler(abaTrimestre)) : new Map();
+  const carteira = R.completarVisitas(lida, visitas, E.carteira);
+  const c = R.compararCarteiras(E.carteira, carteira), ativos = carteira.filter(R.ehAtivo).length;
   planoCarteira = carteira;
-  const nomes = (titulo, l) => l.length ? `<details><summary>${titulo} (${l.length})</summary><ul>${l.map(e => `<li>${esc(e.nome)} · ${esc(e.municipio)}</li>`).join('')}</ul></details>` : '';
+  const nomes = (titulo, l, extra = e => e.municipio) => l.length ? `<details><summary>${titulo} (${l.length})</summary><ul>${l.map(e => `<li>${esc(e.nome)} · ${esc(extra(e))}</li>`).join('')}</ul></details>` : '';
   $('#resumo').innerHTML = `<div class="campo"><span class="rotulo">Resumo da planilha</span>
-    <span class="valor">${plural(ativos.length, 'ativo', 'ativos')} e ${carteira.length - ativos.length} fora da carteira, para consulta. Entre os ativos: ${plural(c.novos.length, 'novo', 'novos')}, ${plural(c.sairam.length, 'saiu', 'saíram')}, ${plural(c.mantidos, 'mantido', 'mantidos')}. Endereços e responsáveis preservados.</span>
-    ${E.carteira.length ? nomes('Ver novos', c.novos) : ''}${nomes('Ver os que saíram', c.sairam)}
+    <span class="valor">${plural(carteira.length, 'empreendimento', 'empreendimentos')}, ${plural(ativos, 'ativo', 'ativos')}. ${plural(c.novos.length, 'novo', 'novos')}, ${plural(c.sairam.length, 'saiu', 'saíram')}, ${plural(c.mantidos, 'mantido', 'mantidos')}. Endereços e responsáveis preservados.</span>
+    ${E.carteira.length ? nomes('Ver novos', c.novos) : ''}${nomes('Ver os que saíram da planilha', c.sairam)}${nomes('Ver quem mudou de situação', c.situacao, e => e.situacao || 'Ativo')}${nomes('Ver nomes alterados', c.renomeados, e => e.cod)}
+
     ${avisos.length ? `<details open><summary class="falta">Confira na planilha (${avisos.length})</summary><ul>${avisos.map(a => `<li>${esc(a)}</li>`).join('')}</ul></details>` : ''}</div>
     <button class="btn p" data-acao="aplicar-carteira">Aplicar atualização</button>`;
   $('#resumo').scrollIntoView({ block: 'center' });
@@ -499,7 +494,7 @@ async function lerPlanilhaEnderecos(arquivo) {
   planoEnderecos = r.mudancas;
   $('#resumo-enderecos').innerHTML = `<div class="campo"><span class="rotulo">Resumo dos endereços</span>
     <span class="valor">${plural(r.mudancas.length, 'empreendimento será preenchido', 'empreendimentos serão preenchidos')}, ${r.semNovidade} sem novidade. O que já foi cadastrado no app não muda.</span>
-    ${r.desconhecidos.length ? `<details><summary class="falta">COD. fora da carteira (${r.desconhecidos.length})</summary><p class="msg">${esc(r.desconhecidos.join(', '))}</p></details>` : ''}</div>
+    ${r.desconhecidos.length ? `<details><summary class="falta">COD. que não estão no app (${r.desconhecidos.length})</summary><p class="msg">${esc(r.desconhecidos.join(', '))}</p></details>` : ''}</div>
     ${r.mudancas.length ? '<button class="btn p" data-acao="aplicar-enderecos">Preencher endereços</button>' : ''}`;
 }
 

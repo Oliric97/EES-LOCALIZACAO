@@ -131,28 +131,33 @@ function acharCabecalho(linhas, ehCod) {
   return { corpo: linhas.slice(i + 1), coluna: re => titulos.findIndex(t => re.test(t)) };
 }
 
-// `situacao` vazia quer dizer ativo, ou seja, na aba da carteira.
+// `situacao` vazia quer dizer ativo.
 export const ehAtivo = e => !e.situacao;
 
-/** Com baseGeral, lê a aba 01_BASE_GERAL, que tem todos e não traz a data da visita. */
-export function extrairCarteira(linhas, baseGeral = false) {
-  const cab = acharCabecalho(linhas, t => t === 'COD.' || t === 'COD');
-  if (!cab) throw new Error('Não encontrei a coluna “COD.” na aba da carteira.');
+function lerSituacao(status) {
+  const t = normalizar(status);
+  if (!t || /^ATIV/.test(t)) return ''; // a planilha também trata status vazio como ativo
+  return /^DESLIGAD/.test(t) ? 'Desligado' : /^SUBSTITUID/.test(t) ? 'Substituído' : capitalizar(limpar(status));
+}
+
+/** Aba 00_CADASTRO: é a fonte de todos os empreendimentos (a base geral só copia dela por fórmula). */
+export function extrairCadastro(linhas) {
+  const cab = acharCabecalho(linhas, t => /^COD\b/.test(t));
+  if (!cab) throw new Error('Não encontrei a coluna “COD.” na aba do cadastro.');
   const c = {
-    cod: cab.coluna(/^COD\.?$/), nome: cab.coluna(/^EMPREENDIMENTO/), municipio: cab.coluna(/^MUNICIPIO/),
-    formalizacao: cab.coluna(/^FORMALIZACAO/), zona: cab.coluna(/^(R\/U|RURAL\/URBANO)$/), produto: cab.coluna(/^PRODUTOS?$/),
-    setor: cab.coluna(/^(SETOR DE PRODUCAO|CADEIA PRODUTIVA)/), visita: cab.coluna(/^DATA VIS(I)?TA TECNICA/),
-    status: cab.coluna(/^STATUS/),
+    cod: cab.coluna(/^COD\b/), nome: cab.coluna(/^EMPREENDIMENTO/), municipio: cab.coluna(/^MUNICIPIO/),
+    formalizacao: cab.coluna(/^FORMALIZACAO/), zona: cab.coluna(/^R\/U$/), produto: cab.coluna(/^PRODUTOS?$/),
+    setor: cab.coluna(/^SETOR DE PRODUCAO/), status: cab.coluna(/^STATUS/),
   };
   const faltam = Object.entries({ EMPREENDIMENTO: c.nome, MUNICÍPIO: c.municipio, FORMALIZAÇÃO: c.formalizacao, 'R/U': c.zona,
-    PRODUTOS: c.produto, 'SETOR DE PRODUÇÃO': c.setor, ...(baseGeral ? { 'STATUS ATUAL': c.status } : { 'DATA VISTA TÉCNICA': c.visita }) }).filter(([, i]) => i < 0).map(([n]) => n);
-  if (faltam.length) throw new Error(`Faltam colunas na planilha: ${faltam.join(', ')}.`);
+    PRODUTOS: c.produto, 'SETOR DE PRODUÇÃO': c.setor, 'STATUS ATUAL': c.status }).filter(([, i]) => i < 0).map(([n]) => n);
+  if (faltam.length) throw new Error(`Faltam colunas na aba do cadastro: ${faltam.join(', ')}.`);
 
   const vistos = new Set(), carteira = [], avisos = [];
   for (const l of cab.corpo) {
     const cod = limpar(l[c.cod]).toUpperCase(), nome = limpar(l[c.nome]);
     if (!cod && !nome) continue;
-    if (!codValido(cod) || !nome) { avisos.push(`Linha ignorada (sem COD. ou nome): ${cod || nome}`); continue; }
+    if (!codValido(cod) || !nome) { avisos.push(`Linha ignorada (sem COD. ou nome): ${nome || cod}`); continue; }
     if (vistos.has(cod)) { avisos.push(`COD. repetido, usei só a primeira linha: ${cod}`); continue; }
     vistos.add(cod);
     const zona = normalizar(l[c.zona]);
@@ -162,25 +167,37 @@ export function extrairCarteira(linhas, baseGeral = false) {
       cod, nome, municipio: normalizarMunicipio(l[c.municipio]),
       formalizacao: forma === 'Mei' ? 'MEI' : forma,
       zona: zona === 'R' ? 'Rural' : zona === 'U' ? 'Urbano' : capitalizar(limpar(l[c.zona])),
-      produto: capitalizar(limpar(l[c.produto])), setor: capitalizar(limpar(l[c.setor])), ultima_visita: dataIso(l[c.visita]),
-      situacao: !baseGeral ? '' : /^DESLIGAD/.test(normalizar(l[c.status])) ? 'Desligado' : 'Fora da carteira',
+      produto: capitalizar(limpar(l[c.produto])), setor: capitalizar(limpar(l[c.setor])), ultima_visita: '',
+      situacao: lerSituacao(l[c.status]),
     });
   }
-  if (!carteira.length) throw new Error('A aba da carteira está vazia.');
+  if (!carteira.length) throw new Error('A aba do cadastro está vazia.');
   return { carteira, avisos };
 }
 
-/** Os ativos vêm da aba da carteira; a base geral só acrescenta quem não está nela. */
-export function juntarCarteiras(ativos, base) {
-  const cods = new Set(ativos.map(e => e.cod));
-  return [...ativos, ...base.filter(e => !cods.has(e.cod))];
+/** Data da última visita por COD. Só existe na aba da carteira do trimestre. */
+export function extrairVisitas(linhas) {
+  const cab = acharCabecalho(linhas, t => /^COD\b/.test(t));
+  const cod = cab?.coluna(/^COD\b/), visita = cab?.coluna(/^DATA VIS(I)?TA TECNICA/) ?? -1;
+  return new Map(visita < 0 ? [] : cab.corpo.map(l => [limpar(l[cod]).toUpperCase(), dataIso(l[visita])]).filter(([c, d]) => c && d));
+}
+
+/** A carteira muda a cada trimestre: quem sai do rodízio mantém a última visita que o app já conhecia. */
+export function completarVisitas(nova, visitas, atual) {
+  const antes = new Map(atual.map(e => [e.cod, e.ultima_visita || '']));
+  return nova.map(e => ({ ...e, ultima_visita: [visitas.get(e.cod) || '', antes.get(e.cod) || ''].sort().pop() }));
 }
 
 export function compararCarteiras(atual, nova) {
-  const antes = new Set(atual.map(e => e.cod)), depois = new Set(nova.map(e => e.cod));
-  const novos = nova.filter(e => !antes.has(e.cod));
-  return { novos, sairam: atual.filter(e => !depois.has(e.cod)), mantidos: nova.length - novos.length };
+  const antes = new Map(atual.map(e => [e.cod, e])), depois = new Set(nova.map(e => e.cod));
+  const mantidos = nova.filter(e => antes.has(e.cod));
+  return {
+    novos: nova.filter(e => !antes.has(e.cod)), sairam: atual.filter(e => !depois.has(e.cod)), mantidos: mantidos.length,
+    situacao: mantidos.filter(e => (antes.get(e.cod).situacao || '') !== e.situacao),
+    renomeados: mantidos.filter(e => antes.get(e.cod).nome !== e.nome),
+  };
 }
+
 
 const coordenada = v => typeof v === 'number' ? v : /\d/.test(limpar(v)) ? Number(limpar(v).replace(',', '.')) : NaN;
 
@@ -205,10 +222,10 @@ export const pertoDaBahia = p => p.latitude > -18.5 && p.latitude < -8 && p.long
 
 /** Endereços que a equipe já tem. Só preenche campo vazio: nunca troca o que foi cadastrado no app. */
 export function planejarEnderecos(linhas, carteira, registros) {
-  const cab = acharCabecalho(linhas, t => /^COD(\.|IGO)?$/.test(t));
+  const cab = acharCabecalho(linhas, t => /^COD(IGO)?\b/.test(t));
   if (!cab) return null;
   const c = {
-    cod: cab.coluna(/^COD(\.|IGO)?$/), endereco: cab.coluna(/^(ENDERECO|COMUNIDADE|LOCALIDADE)/), ponto_referencia: cab.coluna(/REFERENCIA/),
+    cod: cab.coluna(/^COD(IGO)?\b/), endereco: cab.coluna(/^(ENDERECO|COMUNIDADE|LOCALIDADE)/), ponto_referencia: cab.coluna(/REFERENCIA/),
     responsavel_nome: cab.coluna(/^(NOME DO )?RESPONSAVEL/), responsavel_contato: cab.coluna(/^(TELEFONE|CONTATO|WHATSAPP|CELULAR)/),
     latitude: cab.coluna(/^LAT/), longitude: cab.coluna(/^LONG?/),
   };
