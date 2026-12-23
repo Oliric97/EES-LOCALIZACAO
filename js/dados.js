@@ -35,7 +35,8 @@ export async function carregar() {
     await Promise.all(Object.keys(LOJAS).map(l => pedido(t.objectStore(l).getAll())));
   const mapa = lista => new Map(lista.map(x => [x.cod, x]));
   return {
-    carteira, registros: mapa(registros), pendentes: mapa(pendentes), roteiro: mapa(roteiro), usuarios,
+    carteira, registros: mapa(registros), pendentes: mapa(pendentes), usuarios,
+    roteiro: mapa(roteiro.filter(v => !v.removido)), visitas: mapa(roteiro), // visitas inclui as removidas, que precisam ser avisadas aos outros
     ajustes: Object.fromEntries(ajustes.map(a => [a.chave, a.valor])),
   };
 }
@@ -55,8 +56,12 @@ export function salvarEdicoes(edicoes, usuario) {
 }
 
 /** Só marca como enviado o que não mudou desde que o arquivo foi gerado. */
-export function marcarEnviados(registros) {
-  return transacao(['registros', 'pendentes'], async l => {
+export function marcarEnviados(registros, visitas) {
+  return transacao(['registros', 'pendentes', 'roteiro'], async l => {
+    for (const { cod, ts } of visitas) {
+      const v = await pedido(l('roteiro').get(cod));
+      if (v?.usuario && v.ts === ts) l('roteiro').put({ ...v, enviado_em: Date.now() });
+    }
     for (const { cod, ts } of registros) {
       const [r, p] = await Promise.all([pedido(l('registros').get(cod)), pedido(l('pendentes').get(cod))]);
       if (p && r?.ts === ts) l('pendentes').put({ ...p, enviado_em: Date.now() });
@@ -69,11 +74,13 @@ export function marcarEnviados(registros) {
  * manter: conflitos em que a pessoa preferiu a edição dela; o carimbo é renovado para
  * que essa escolha também valha quando chegar à coordenação.
  */
-export function aplicarImportacao({ aplicar, confirmados = [], manter = [], carteira, carteira_em, usuarios, trocarTecnicos }) {
+export function aplicarImportacao({ aplicar, confirmados = [], manter = [], visitas = [], manterVisitas = [], carteira, carteira_em, usuarios, trocarTecnicos }) {
   return transacao(Object.keys(LOJAS), async l => {
     for (const r of aplicar) { l('registros').put(r); l('pendentes').delete(r.cod); }
     for (const cod of confirmados) l('pendentes').delete(cod);
     for (const { local, recebido } of manter) l('registros').put({ ...local, ts: novoTs(local.ts, recebido.ts) });
+    for (const v of visitas) l('roteiro').put(v);
+    for (const { local, recebido } of manterVisitas) l('roteiro').put({ ...local, ts: novoTs(local.ts, recebido.ts), enviado_em: null });
     if (carteira) gravarCarteira(l, carteira, carteira_em);
     if (usuarios?.length) {
       const atuais = await pedido(l('usuarios').getAll());
@@ -93,8 +100,17 @@ function gravarCarteira(l, carteira, em) {
 // Troca só a lista. Endereços, GPS, responsáveis e notas ficam em "registros" e não são tocados.
 export const trocarCarteira = (carteira, em) => transacao(['carteira', 'ajustes'], l => gravarCarteira(l, carteira, em));
 
-export const salvarRoteiro = (cod, visitado) => transacao(['roteiro'], l => { l('roteiro').put({ cod, visitado }); });
-export const tirarDoRoteiro = cods => transacao(['roteiro'], l => { for (const c of cods) l('roteiro').delete(c); });
+/**
+ * visita: { cod, visitado, data: 'aaaa-mm-dd' ou '', hora: 'hh:mm' ou '', tecnico, tecnico_nome, removido }.
+ * `usuario` e `enviado_em` marcam o que foi mudado neste aparelho e ainda não voltou da coordenação.
+ */
+export const salvarRoteiro = (visitas, usuario) => transacao(['roteiro'], async l => {
+  for (const v of visitas) {
+    const atual = await pedido(l('roteiro').get(v.cod));
+    l('roteiro').put({ ...v, ts: novoTs(atual?.ts), usuario: usuario.usuario, enviado_em: null });
+  }
+});
+export const tirarDoRoteiro = (cods, usuario) => salvarRoteiro(cods.map(cod => ({ cod, removido: true })), usuario);
 
 /* ---------- Usuários (proteção contra uso casual; não substitui um servidor) ---------- */
 

@@ -29,6 +29,40 @@ export function listarMunicipios(carteira) {
     .sort((a, b) => b.qtd - a.qtd || ordem(a.nome) - ordem(b.nome) || a.nome.localeCompare(b.nome, 'pt-BR'));
 }
 
+/* ---------- Roteiro ---------- */
+
+export function dataLonga(iso) {
+  const [a, m, d] = iso.split('-').map(Number);
+  const t = new Date(a, m - 1, d).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** Primeiro as visitas com data, por dia e horário (sem horário no fim do dia); depois as sem data, por município. */
+export function agruparRoteiro(itens, roteiro) {
+  const de = e => roteiro.get(e.cod), hora = e => de(e).hora || '99';
+  const dias = [...new Set(itens.map(e => de(e).data).filter(Boolean))].sort();
+  const semData = itens.filter(e => !de(e).data);
+  return [
+    ...dias.map(data => ({ titulo: dataLonga(data), data, itens: itens.filter(e => de(e).data === data).sort((a, b) => hora(a).localeCompare(hora(b))) })),
+    ...listarMunicipios(semData).map(m => ({ titulo: dias.length ? `Sem data · ${m.nome}` : m.nome, data: '', itens: semData.filter(e => e.municipio === m.nome) })),
+  ];
+}
+
+const CAMPOS_VISITA = ['data', 'hora', 'tecnico', 'tecnico_nome', 'visitado', 'removido'];
+export const mesmaVisita = (a, b) => CAMPOS_VISITA.every(c => (a[c] || '') === (b[c] || ''));
+
+/** Só o que viaja no arquivo. `removido` também vai, para a visita sair do roteiro dos outros aparelhos. */
+export const visitaDeTroca = v => ({ cod: v.cod, ts: v.ts, ...Object.fromEntries(CAMPOS_VISITA.map(c => [c, v[c] || (c === 'visitado' || c === 'removido' ? false : '')])) });
+
+function sanearVisita(v) {
+  if (!v || !codValido(v.cod) || !Number.isFinite(v.ts) || v.ts <= 0) return null;
+  const data = /^\d{4}-\d{2}-\d{2}$/.test(v.data) ? v.data : '';
+  return {
+    cod: v.cod, ts: v.ts, data, hora: data && /^\d{2}:\d{2}$/.test(v.hora) ? v.hora : '',
+    tecnico: limpar(v.tecnico).slice(0, 60), tecnico_nome: limpar(v.tecnico_nome).slice(0, 60), visitado: v.visitado === true, removido: v.removido === true,
+  };
+}
+
 /* ---------- Registros ---------- */
 
 export const temGps = r => Number.isFinite(r?.latitude) && Number.isFinite(r?.longitude);
@@ -43,6 +77,15 @@ export function linkMapa(ees, registro, agente = '') {
   if (/Android/i.test(agente)) return `geo:${gps || '0,0'}?q=${destino}`;
   // No iPhone, este endereço abre o app do Google Maps, ou o site se ele não estiver instalado.
   return `https://www.google.com/maps/dir/?api=1&destination=${destino}`;
+}
+
+/** Conversa no WhatsApp com o primeiro telefone do campo. Sem DDD não dá para saber o número, então devolve ''. */
+export function linkWhatsapp(contato) {
+  for (const parte of limpar(contato).split(/[\/;,|]|\s(?:e|ou)\s/i)) {
+    const n = parte.replace(/\D/g, '').replace(/^0+/, '').replace(/^55(?=\d{10,11}$)/, '');
+    if (/^[1-9]{2}\d{8,9}$/.test(n)) return `https://wa.me/55${n}`;
+  }
+  return '';
 }
 
 // O carimbo sempre avança, mesmo que o relógio do aparelho esteja atrasado.
@@ -91,20 +134,21 @@ export function lerArquivo(texto) {
     ? j.usuarios.filter(u => u && u.perfil === 'tecnico' && ['usuario', 'nome', 'sal', 'hash'].every(c => typeof u[c] === 'string' && u[c]))
       .map(({ usuario, nome, sal, hash }) => ({ usuario, nome, perfil: 'tecnico', sal, hash }))
     : [];
-  return { tipo: j.tipo, de: limpar(j.de), em: limpar(j.em), registros, carteira, carteira_em: Number(j.carteira_em) || 0, usuarios };
+  const roteiro = Array.isArray(j.roteiro) ? j.roteiro.map(sanearVisita).filter(Boolean) : [];
+  return { tipo: j.tipo, de: limpar(j.de), em: limpar(j.em), registros, roteiro, carteira, carteira_em: Number(j.carteira_em) || 0, usuarios };
 }
 
 /**
  * Por COD., vale o registro com `ts` mais recente. Quando isso apagaria uma edição
  * ainda não enviada, o registro vai para `conflitos` e a pessoa decide.
  */
-export function planejarMesclagem(locais, pendentes, recebidos) {
+export function planejarMesclagem(locais, pendentes, recebidos, iguais = mesmoConteudo) {
   const p = { aplicar: [], conflitos: [], confirmados: [], antigos: 0 };
   for (const r of recebidos) {
     const local = locais.get(r.cod);
     if (!local || r.ts > local.ts) {
       const naoEnviada = local && pendentes.has(r.cod) && !pendentes.get(r.cod).enviado_em;
-      if (naoEnviada && !mesmoConteudo(local, r)) p.conflitos.push({ local, recebido: r });
+      if (naoEnviada && !iguais(local, r)) p.conflitos.push({ local, recebido: r });
       else p.aplicar.push(r);
     } else if (r.ts === local.ts) p.confirmados.push(r.cod);
     else p.antigos++;

@@ -91,6 +91,8 @@ h2 { margin: 4px 0 0; font-size: 17px; line-height: 1.25; }
 .card-corpo { flex: 1; min-width: 0; padding: 16px 0 16px 16px; display: flex; flex-direction: column; gap: 3px; color: inherit; text-decoration: none; }
 .card.coluna { flex-direction: column; align-items: stretch; gap: 0; padding: 0 16px 16px; }
 .card.coluna .card-corpo { padding: 16px 0 12px; }
+.card.escolha { width: 100%; padding: 0 16px 0 0; text-align: left; cursor: pointer; }
+.hora { font-size: 20px; font-weight: 700; color: var(--pri-texto); }
 .card.visitado { background: none; border-style: dashed; }
 .nome { font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
 .ok { font-size: 14px; font-weight: 600; color: var(--ok); }
